@@ -12,9 +12,11 @@ class KCompressionCache(Cache):
         # initialize caches for each layer
         self.k_compressed: Dict[int, Optional[torch.Tensor]] = {}
         self.k_remainder: Dict[int, Optional[torch.Tensor]] = {}
+        self._remainder_lens: Dict[int, int] = {}
         for layer in range(num_layers):
             self.k_compressed[layer] = None  
             self.k_remainder[layer] = None  
+            self._remainder_lens[layer] = 0
 
     def __getitem__(self, layer_idx: int) -> List[Tuple[torch.Tensor, Optional[torch.Tensor]]]:
         # Return a tuple of (k_cache, k_remainder) for a given layer.
@@ -48,17 +50,20 @@ class KCompressionCache(Cache):
                     [bsz, self.block_size, k_compressed.shape[2], k_compressed.shape[3]], device=k_compressed.device, dtype=k_compressed.dtype)
                 if k_remainder is not None:        
                     self.k_remainder[layer_idx][:, :k_remainder.shape[1],] = k_remainder
+                self._remainder_lens[layer_idx] = k_remainder.shape[1] if k_remainder is not None else 0
                 
                 if layer_idx == 0:
-                    self.remainder_len = k_remainder.shape[1] if k_remainder is not None else 0
+                    self.remainder_len = self._remainder_lens[layer_idx]
 
 
         elif k is not None:
-            self.k_remainder[layer_idx][:, self.remainder_len:self.remainder_len + 1, :, :] = k
+            remainder_len = self._remainder_lens[layer_idx]
+            self.k_remainder[layer_idx][:, remainder_len:remainder_len + 1, :, :] = k
+            remainder_len = (remainder_len + 1) % self.block_size
+            self._remainder_lens[layer_idx] = remainder_len
             if layer_idx == 0:
-                self.remainder_len += 1
-                self.remainder_len %= self.block_size
-            if self.remainder_len == 1:
+                self.remainder_len = remainder_len
+            if remainder_len == 1:
                 b, _, h, d = self.k_compressed[layer_idx].shape
                 dtype, devcie = self.k_compressed[layer_idx].dtype, self.k_compressed[layer_idx].device
                 self.k_compressed[layer_idx] = torch.cat(
